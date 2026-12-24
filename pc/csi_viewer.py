@@ -6,6 +6,7 @@ import sys
 import time
 
 from csi import Frame, LineReader, N_BINS, SUBCARRIERS, demo_frame, wifi_command
+from motion import CALIBRATION_US, SENSITIVITY, MotionDetector
 
 
 WINDOW = 10
@@ -72,11 +73,13 @@ class Viewer:
         self.notice_until = 0
         self.waiting_ack = False
         self.frames: deque[tuple[float, Frame]] = deque(maxlen=2500)
+        self.detector = MotionDetector()
+        self.activity = deque(maxlen=2500)
         self.redraw_at = 0
-        root.title("ESP32-C3  |  Wi-Fi CSI")
+        root.title("ESP32-C3  |  Wi-Fi CSI  ·  移动检测")
         root.configure(bg=BG)
         root.geometry("1024x740")
-        root.minsize(860, 620)
+        root.minsize(860, 685)
         root.protocol("WM_DELETE_WINDOW", self.close)
 
         def bar():
@@ -125,11 +128,24 @@ class Viewer:
 
         self.status = tk.Label(root, anchor="w", bg=BG, fg=SUB, font=(FONT, 10))
         self.status.pack(fill="x", padx=20, pady=(9, 7))
+        motion = tk.Frame(root, bg=PANEL)
+        motion.pack(fill="x", padx=20, pady=(0, 8))
+        settings = tk.Frame(motion, bg=PANEL)
+        settings.pack(side="right", padx=(4, 10))
+        tk.Label(settings, text="灵敏度", font=(FONT, 10), bg=PANEL, fg=SUB).pack(side="left", padx=6)
+        self.sensitivity = ttk.Combobox(settings, state="readonly", width=5,
+                                        font=(FONT, 10), values=list(SENSITIVITY))
+        self.sensitivity.set(self.detector.sensitivity)
+        self.sensitivity.pack(side="left", padx=(0, 12))
+        self.sensitivity.bind("<<ComboboxSelected>>", self.change_sensitivity)
+        self.calibrate = button(settings, "重新校准", self.recalibrate)
+        self.indicator = tk.Canvas(motion, bg=PANEL, height=78, highlightthickness=0)
+        self.indicator.pack(side="left", fill="x", expand=True)
+        tk.Label(root, bg=BG, fg=SUB, font=(FONT, 9),
+                 text="移动提示来自信道变化。风扇、宠物和设备晃动也可能触发。未检测到移动时，房间里仍可能有人。"
+                 ).pack(side="bottom", anchor="w", padx=20, pady=9)
         self.canvas = tk.Canvas(root, bg=PANEL, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, padx=20)
-        tk.Label(root, bg=BG, fg=SUB, font=(FONT, 9),
-                 text="横轴为电脑接收时间。显示 52 个 LLTF 子载波，空缺为无效或缺失数据。相对幅度受环境和增益影响，不能单独判断是否有人。"
-                 ).pack(anchor="w", padx=20, pady=9)
         if args.demo:
             self.simulate()
         elif args.port:
@@ -140,6 +156,30 @@ class Viewer:
 
     def message(self, text, fg=SUB):
         self.status.configure(text=text, fg=fg)
+
+    def change_sensitivity(self, event=None):
+        self.detector.set_sensitivity(self.sensitivity.get())
+        self.activity.clear()
+
+    def reset_motion(self):
+        self.detector.reset()
+        self.activity.clear()
+
+    def recalibrate(self):
+        self.reset_motion()
+        if self.demo:
+            # Replay a quiet interval so a demonstration can always be calibrated.
+            self.frames.clear()
+            self.origin = time.monotonic()
+            self.seq = 0
+
+    def accept_frame(self, stamp, frame):
+        self.frames.append((stamp, frame))
+        result = self.detector.update(frame)
+        if result.state in ("moving", "quiet"):
+            self.activity.append((stamp, result.score))
+        else:
+            self.activity.clear()
 
     def refresh(self):
         try:
@@ -165,6 +205,7 @@ class Viewer:
         self.notice_until = 0
         self.waiting_ack = False
         self.frames.clear()
+        self.reset_motion()
         for control in (self.port, self.baud, self.refresh_button):
             control.configure(state="normal")
         self.wifi.configure(state="disabled")
@@ -258,11 +299,12 @@ class Viewer:
     def receive(self, chunk, now):
         for item in self.reader.feed(chunk):
             if isinstance(item, Frame):
-                self.frames.append((now, item))
+                self.accept_frame(now, item)
                 self.device_status = None
             elif item == b"WIFI1,OK":
                 self.waiting_ack = False
                 self.frames.clear()
+                self.reset_motion()
                 self.device_status = None
                 self.opened = now
                 self.notice_until = now + 3
@@ -274,6 +316,8 @@ class Viewer:
             elif item == b"STAT,ONLINE" and self.frames and now - self.frames[-1][0] < 2:
                 self.device_status = None
             else:
+                if item in (b"STAT,NEED_WIFI", b"STAT,CONNECTING", b"STAT,NO_CSI"):
+                    self.reset_motion()
                 self.device_status = (now, item)
 
     def simulate(self):
@@ -281,14 +325,14 @@ class Viewer:
         self.demo = True
         self.origin = time.monotonic() - WINDOW
         self.seq = 0
-        self.message("演示模式   /   合成数据，未连接设备", AMBER)
+        self.message("演示模式   /   合成数据模拟静止与移动交替，未连接设备", AMBER)
 
     def tick(self):
         now = time.monotonic()
         if self.demo:
             self.seq = max(self.seq, int((now - self.origin - WINDOW) * 20))
             while self.origin + self.seq / 20 <= now:
-                self.frames.append((self.origin + self.seq / 20, demo_frame(self.seq)))
+                self.accept_frame(self.origin + self.seq / 20, demo_frame(self.seq))
                 self.seq += 1
         elif self.serial is not None:
             try:
@@ -300,6 +344,11 @@ class Viewer:
                 self.message(f"串口已断开，请重新连接。{exc}", AMBER)
         while self.frames and self.frames[0][0] < now - WINDOW:
             self.frames.popleft()
+        while self.activity and self.activity[0][0] < now - WINDOW:
+            self.activity.popleft()
+        if self.detector.reading.state != "waiting" and (
+                not self.frames or now - self.frames[-1][0] > 1):
+            self.reset_motion()
         if now >= self.redraw_at:
             if self.serial is not None and now >= self.notice_until:
                 last = self.frames[-1][0] if self.frames else self.opened
@@ -313,9 +362,52 @@ class Viewer:
                     self.message("超过 2 秒未收到有效 CSI1 帧。请检查 Wi-Fi、J3 接线、波特率和路由器应答。", AMBER)
                 elif self.frames:
                     self.message(f"接收中   /   {self.serial.port}   ·   {self.serial.baudrate} bps", MINT)
+            self.draw_motion(now)
             self.draw(now)
             self.redraw_at = now + 0.08
         self.root.after(15, self.tick)
+
+    def draw_motion(self, now):
+        c = self.indicator
+        c.delete("all")
+        result = self.detector.reading
+        self.calibrate.configure(state="disabled" if result.state == "waiting" else "normal")
+        right = max(430, c.winfo_width() - 18)
+        left = 265
+        tone = SUB
+        if result.state == "waiting":
+            title, detail = "等待 CSI 数据", "收到数据后自动校准"
+        elif result.state == "insufficient":
+            title, detail, tone = "数据不足", "请检查帧率、天线和信号", AMBER
+        elif result.state == "calibrating":
+            seconds = (1 - result.progress) * CALIBRATION_US / 1_000_000
+            title, detail, tone = "静止校准中", f"请保持环境静止，约剩 {seconds:.1f} 秒", AMBER
+        else:
+            active = result.state == "moving"
+            title = "疑似有人移动" if active else "未检测到移动"
+            tone = AMBER if active else MINT
+            detail = f"变化值  {result.score:.2f}     触发阈值  {result.threshold:.2f}"
+        c.create_oval(21, 20, 31, 30, fill=tone, outline="")
+        c.create_text(42, 24, text=title, font=(FONT, 14, "bold"), fill=tone, anchor="w")
+        c.create_text(20, 55, text=detail, font=(FONT, 9), fill=SUB, anchor="w")
+        if result.state == "calibrating":
+            c.create_rectangle(left, 36, right, 42, fill=GRID, outline="")
+            c.create_rectangle(left, 36, left + (right-left) * result.progress, 42,
+                               fill=AMBER, outline="")
+            return
+        if not self.activity:
+            c.create_line(left, 39, right, 39, fill=GRID)
+            return
+        c.create_text(left, 15, text="近 10 秒信道变化", fill=SUB, font=(FONT, 9), anchor="w")
+        c.create_text(right, 15, text="虚线为触发阈值", fill=SUB, font=(FONT, 9), anchor="e")
+        scale = max(result.threshold * 1.6, max(v for _, v in self.activity) * 1.05)
+        line_y = 66 - 37 * result.threshold / scale
+        c.create_line(left, line_y, right, line_y, fill=SUB, dash=(4, 4))
+        points = []
+        for stamp, score in self.activity:
+            points.extend((right - (now - stamp) / WINDOW * (right - left), 66 - 37 * score / scale))
+        if len(points) >= 4:
+            c.create_line(*points, fill=tone, width=2)
 
     def draw(self, now):
         c = self.canvas
@@ -323,9 +415,9 @@ class Viewer:
         x0 = 64
         width = max(660, c.winfo_width() - x0 - 28) // 3
         x1 = x0 + width * 3
-        height = max(430, c.winfo_height())
-        top, bottom = 51, int(height * 0.45)
-        row = (height - bottom - 107) // N_BINS
+        height = max(330, c.winfo_height())
+        top, bottom = 51, int(height * 0.44)
+        row = max(1, (height - bottom - 96) // N_BINS)
         end = height - 35
         base = end - row * N_BINS
         start = now - WINDOW

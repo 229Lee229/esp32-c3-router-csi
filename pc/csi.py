@@ -93,9 +93,13 @@ class LineReader:
 
 
 def demo_frame(seq: int) -> Frame:
-    """Deterministic synthetic 20 Hz data for offline display checks."""
+    """Synthetic 20 Hz link, alternating quiet and changing intervals."""
     t = seq / 20
-    a = tuple(30 + 12 * math.sin(i * 0.16 + t) + 9 * math.cos(i * 0.24 - 2.5 * t)
-              + 6 * math.sin(2 * t) + 2 * math.cos(i * 0.07 + 8 * t)
+    phase = t % 14
+    envelope = max(0, min(1, (phase - 7) * 3, (12 - phase) * 3))
+    a = tuple(38 + 9 * math.sin(i * 0.16) + 4 * math.cos(i * 0.28)
+              + 0.45 * math.sin(21 * t + i * 1.31) + 0.25 * math.cos(7 * t)
+              + envelope * (10 * math.sin(i * 0.19 + 6 * t)
+                            + 6 * math.cos(i * 0.10 - 9 * t) + 4 * math.sin(5 * t))
               for i in range(N_BINS))
     return Frame(seq, seq * 50_000, round(-51 + 3 * math.sin(t)), 6, a)
