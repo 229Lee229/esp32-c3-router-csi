@@ -1,0 +1,67 @@
+{
+    "folders": [
+        { "path": "." }
+    ],
+    "settings": {
+        "cmake.configureOnOpen": false,
+        "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json"
+    },
+    "tasks": {
+        "version": "2.0.0",
+        "options": {
+            "cwd": "${workspaceFolder}",
+            "shell": { "executable": "cmd.exe", "args": ["/d", "/c"] }
+        },
+        "tasks": [
+            {
+                "label": "ESP32-C3 CSI: Build",
+                "type": "shell",
+                "command": ".\\idf.cmd",
+                "args": ["build"],
+                "group": { "kind": "build", "isDefault": true },
+                "problemMatcher": "$gcc"
+            },
+            {
+                "label": "ESP32-C3 CSI: Menuconfig",
+                "type": "shell",
+                "command": ".\\idf.cmd",
+                "args": ["menuconfig"],
+                "problemMatcher": []
+            },
+            {
+                "label": "ESP32-C3 CSI: Flash",
+                "type": "shell",
+                "command": ".\\idf.cmd",
+                "args": ["-p", "${input:port}", "flash"],
+                "problemMatcher": "$gcc"
+            },
+            {
+                "label": "ESP32-C3 CSI: CSI viewer",
+                "type": "shell",
+                "command": ".\\viewer.cmd",
+                "problemMatcher": []
+            },
+            {
+                "label": "ESP32-C3 CSI: Monitor",
+                "type": "shell",
+                "command": ".\\idf.cmd",
+                "args": ["-p", "${input:port}", "monitor"],
+                "problemMatcher": []
+            },
+            {
+                "label": "ESP32-C3 CSI: Flash and monitor",
+                "type": "shell",
+                "command": ".\\idf.cmd",
+                "args": ["-p", "${input:port}", "flash", "monitor"],
+                "problemMatcher": "$gcc"
+            }
+        ],
+        "inputs": [
+            {
+                "id": "port",
+                "type": "promptString",
+                "description": "J3 USB-UART port (e.g. COM5)"
+            }
+        ]
+    }
+}

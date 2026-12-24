@@ -1,0 +1,22 @@
+menu "ESP32-C3 Router CSI"
+    config ROUTER_PING_INTERVAL_MS
+        int "Router ping interval in ms"
+        default 50
+        range 20 1000
+        help
+            Requests per second are approximately 1000 / interval.
+            The actual CSI rate also depends on AP traffic and radio conditions.
+
+    config CSI_UART_DIAGNOSTIC
+        bool "Use STM32 UART1 diagnostic instead of Wi-Fi sensing"
+        default n
+
+    config CSI_STM32_BAUD
+        int "STM32 UART1 baud rate"
+        depends on CSI_UART_DIAGNOSTIC
+        range 1200 1000000
+        default 115200
+        help
+            Set this to the baud rate of the STM32 link (8 data bits,
+            no parity, 1 stop bit). This does not change the J3 console.
+endmenu
