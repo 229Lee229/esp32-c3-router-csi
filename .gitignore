@@ -9,7 +9,14 @@ __pycache__/
 .env*
 *.log
 *.csv
+!/partitions.csv
 *.bin
+*.fw
+*.hex
+*.pem
+*.der
+*.key
+/dist/
 *.elf
 *.map
 *.pcap*

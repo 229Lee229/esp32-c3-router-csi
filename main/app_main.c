@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 #include "router_csi.h"
+#include "web_ota.h"
 
 #ifdef CONFIG_CSI_UART_DIAGNOSTIC
 static const char *TAG = "ESP32-C3-CSI";
@@ -68,6 +69,8 @@ static void run_uart_diagnostic(void)
 void app_main(void)
 {
 #ifdef CONFIG_CSI_UART_DIAGNOSTIC
+    // UART-only images must not strand a remote upgrade without the web server.
+    web_ota_check_boot(false);
     run_uart_diagnostic();
 #else
     router_csi_run();

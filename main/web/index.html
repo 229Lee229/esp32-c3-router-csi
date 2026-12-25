@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>固件升级 · ESP32-C3</title>
+  <style>
+    :root{color-scheme:light;--ink:#142c39;--muted:#516875;--brand:#006f67;--rule:#d9e3e6}
+    *{box-sizing:border-box}
+    body{margin:0;color:var(--ink);background:#f3f6f7;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+    header{background:#102d3b;color:white}
+    .shell{width:min(948px,92%);margin:auto}
+    .bar,.row{display:flex;align-items:center;gap:12px}
+    .bar{min-height:68px}
+    .bar strong{font-size:18px;letter-spacing:.02em}
+    .bar svg{color:#7fe7cf}
+    .bar small{padding-left:14px;border-left:1px solid #47606a;color:#d1dfe5}
+    #status{margin-left:auto;color:#acead8;font-size:14px}
+    #status:before{content:"";display:inline-block;height:8px;width:8px;border-radius:50%;background:currentColor;margin-right:7px}
+    #status[data-off]{color:#ffcd86}
+    h1{font-size:30px;line-height:1.35;margin:34px 0 8px}
+    p{color:var(--muted);margin:0 0 18px}
+    h2{font-size:17px;margin:0 0 19px}
+    .num{display:inline-block;font:600 13px/25px ui-monospace,monospace;background:#e2f4ef;color:var(--brand);
+         margin-right:10px;width:27px;text-align:center;border-radius:7px;vertical-align:2px}
+    .panel,.summary{background:white;border:1px solid var(--rule);border-radius:14px;box-shadow:0 3px 6px #14364205}
+    .summary{display:grid;grid-template-columns:1.35fr 1fr 1fr 1fr;padding:19px 0;margin:23px 0 18px}
+    .summary div{padding:0 24px;min-width:0}
+    .summary div+div{border-left:1px solid var(--rule)}
+    dt,small,.hint{font-size:13px;color:var(--muted)}
+    dd,code{font-family:ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+    dd{margin:3px 0 0;font-size:17px;font-weight:600}
+    .cards{display:grid;grid-template-columns:1.12fr 1fr;gap:18px;margin-bottom:18px}
+    .panel{padding:25px;min-width:0}
+    .drop{width:100%;display:grid;justify-items:center;gap:5px;padding:26px 8px;border:1.5px dashed #89acb4;
+          background:#f7fbfb;border-radius:10px;text-align:center;color:var(--ink);font-weight:500}
+    .drop svg{color:var(--brand);margin-bottom:8px}
+    .drop.hot,.drop:enabled:hover{background:#e9f8f4;border-color:var(--brand)}
+    .drop b{color:var(--brand);font-weight:650}
+    button,input{font:inherit;border-radius:8px}
+    button{border:0;cursor:pointer;color:var(--brand);font-weight:600}
+    button:disabled{cursor:not-allowed;opacity:.56}
+    button:focus-visible,input:focus-visible{outline:3px solid #23aba0;outline-offset:2px}
+    input[type=password],input[type=text]{min-width:0;width:100%;padding:10px 12px;border:1px solid #bdcfd5;letter-spacing:1px}
+    .field{display:flex;margin:6px 0 8px;gap:8px}
+    .field button,#refresh{background:#e7f2f1;white-space:nowrap;padding:6px 12px}
+    #submit{width:100%;background:var(--brand);color:white;min-height:47px;margin-top:16px}
+    #submit:enabled:hover{background:#005b55}
+    .confirm{display:flex;align-items:start;gap:9px;margin-top:20px;font-size:14px}
+    input[type=checkbox]{width:17px;height:17px;margin:3px 0 0;accent-color:var(--brand);flex:none}
+    .hint{margin:14px 0 0}
+    #fileInfo{overflow-wrap:anywhere;margin-top:14px}
+    #fileInfo strong,#fileInfo small{display:block}
+    #fileInfo code{display:block;font-size:12px;color:var(--muted)}
+    .state{display:flex;align-items:center;gap:12px}
+    #message{overflow-wrap:anywhere;flex:1}
+    #message[data-tone=error]{color:#a83320}
+    #message[data-tone=ok]{color:var(--brand)}
+    progress{display:block;accent-color:var(--brand);height:10px;width:100%;margin-top:14px}
+    progress[hidden]{display:none}
+    footer{padding:18px 2px 30px;color:var(--muted);font-size:13px}
+    @media(max-width:720px){
+      .cards{grid-template-columns:1fr}.panel{padding:18px}.summary{grid-template-columns:1fr 1fr;row-gap:15px}
+      .summary div{padding:0 16px}.summary div:nth-child(3){border-left:0}
+      h1{margin-top:23px;font-size:26px}.bar small{display:none}.bar{min-height:58px}
+    }
+  </style>
+  <script src="/firmware.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="shell bar">
+    <svg width="33" height="33" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <rect x="6" y="6" width="20" height="20" rx="4"/>
+      <path d="M11 3v3m5-3v3m5-3v3M11 26v3m5-3v3m5-3v3M3 11h3m-3 5h3m-3 5h3m20-10h3m-3 5h3m-3 5h3M10 17h3l2-5 3 9 2-5h2"/>
+    </svg>
+    <strong>ESP32-C3</strong><small>Wi-Fi CSI 设备管理</small>
+    <span id="status" data-off>正在连接</span>
+  </div>
+</header>
+<main class="shell">
+  <h1>固件升级</h1>
+  <p>浏览器先检查固件，再通过局域网写入备用分区。升级过程中请保持供电。</p>
+  <dl class="summary">
+    <div><dt>当前版本</dt><dd id="version">—</dd></div>
+    <div><dt>运行分区</dt><dd id="slot">—</dd></div>
+    <div><dt>写入分区</dt><dd id="next">—</dd></div>
+    <div><dt>应用容量上限</dt><dd id="limit">—</dd></div>
+  </dl>
+  <div class="cards">
+    <section class="panel">
+      <h2><span class="num">01</span>选择应用固件</h2>
+      <input hidden id="file" type="file" accept=".bin,.hex,.fw">
+      <button class="drop" id="drop" type="button" disabled>
+        <svg width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 23V5m-7 7 7-7 7 7M6 22v6a3 3 0 0 0 3 3h18a3 3 0 0 0 3-3v-6"/>
+        </svg>
+        <span><b>点击选择</b> 或将文件拖到这里</span>
+        <small>BIN · Intel HEX · FW</small>
+      </button>
+      <div id="fileInfo" hidden>
+        <strong id="filename"></strong><small id="details"></small>
+        <details><summary>应用 SHA-256</summary><code id="digest"></code></details>
+      </div>
+      <p class="hint">只接收本项目的 OTA 应用。请勿选择引导程序、分区表或合并后的整片镜像。</p>
+    </section>
+    <section class="panel">
+      <h2><span class="num">02</span>确认升级</h2>
+      <label for="key">设备管理密钥</label>
+      <div class="field">
+        <input id="key" type="password" maxlength="32" autocomplete="off" spellcheck="false" placeholder="32 位十六进制字符">
+        <button id="reveal" type="button" aria-pressed="false">显示</button>
+      </div>
+      <small>在电脑上位机连接 J3，点击「网页升级」。输入密钥前，请先核对浏览器中的证书指纹。</small>
+      <label class="confirm"><input type="checkbox" id="agree" disabled><span id="confirmText">确认固件来源可信，并允许设备自动重启</span></label>
+      <button type="button" id="submit" disabled>开始升级</button>
+    </section>
+  </div>
+  <section class="panel" aria-label="升级状态">
+    <div class="state">
+      <strong id="message" role="status" aria-live="polite">正在读取设备信息…</strong>
+      <button id="refresh" type="button">刷新状态</button>
+    </div>
+    <progress hidden id="progress" aria-label="上传进度" max="100"></progress>
+  </section>
+  <footer>设备本地网页 · 文件直接发送至当前设备。升级后会自动核对运行分区和镜像摘要。</footer>
+  <noscript>请启用 JavaScript 后重新打开此页。</noscript>
+</main>
+</body>
+</html>

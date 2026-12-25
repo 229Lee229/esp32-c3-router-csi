@@ -5,11 +5,12 @@ from collections import deque
 import sys
 import time
 
-from csi import Frame, LineReader, N_BINS, SUBCARRIERS, demo_frame, wifi_command
+from csi import Frame, LineReader, N_BINS, OTA_QUERY, OtaInfo, SUBCARRIERS, demo_frame, wifi_command
 from motion import CALIBRATION_US, SENSITIVITY, MotionDetector
 
 
 WINDOW = 10
+OTA_TIMEOUT = 4
 BG, PANEL, GRID = "#091322", "#111f33", "#233851"
 TEXT, SUB, MINT, AMBER = "#edf6ff", "#a5b9d3", "#59e2c3", "#ffcd77"
 FONT = "Microsoft YaHei UI" if sys.platform == "win32" else "sans"
@@ -72,6 +73,7 @@ class Viewer:
         self.dialog = None
         self.notice_until = 0
         self.waiting_ack = False
+        self.ota_deadline = 0
         self.frames: deque[tuple[float, Frame]] = deque(maxlen=2500)
         self.detector = MotionDetector()
         self.activity = deque(maxlen=2500)
@@ -103,6 +105,7 @@ class Viewer:
         title = bar()
         label(title, "Wi-Fi CSI", 18, MINT)
         label(title, "ESP32-C3    /    J3", 11)
+        self.ota_button = button(title, "网页升级", self.request_ota)
         self.stats = tk.Label(title, font=(FONT, 11), fg=TEXT, bg=BG)
         self.stats.pack(side="right")
 
@@ -118,7 +121,7 @@ class Viewer:
         self.baud.pack(side="left", padx=(0, 8))
         self.toggle = button(controls, "连接", self.connect, True)
         self.wifi = button(controls, "配置 Wi-Fi", self.configure_wifi)
-        self.wifi.configure(state="disabled")
+        self.update_access_controls()
         button(controls, "演示", self.simulate)
         self.pick = ttk.Combobox(controls, width=12, state="readonly", font=(FONT, 10),
                                  values=["有效均值"] + [f"子载波 {i:+d}" for i in SUBCARRIERS])
@@ -201,14 +204,16 @@ class Viewer:
             except OSError:
                 pass
         self.serial = None
+        self.reader = None
         self.demo = False
         self.notice_until = 0
         self.waiting_ack = False
+        self.ota_deadline = 0
         self.frames.clear()
         self.reset_motion()
         for control in (self.port, self.baud, self.refresh_button):
             control.configure(state="normal")
-        self.wifi.configure(state="disabled")
+        self.update_access_controls()
         self.toggle.configure(text="连接")
         self.message("已断开连接。")
 
@@ -241,7 +246,7 @@ class Viewer:
         self.device_status = None
         for control in (self.port, self.baud, self.refresh_button):
             control.configure(state="disabled")
-        self.wifi.configure(state="normal")
+        self.update_access_controls()
         self.toggle.configure(text="断开")
         self.message(f"{name} 已打开，正在等待 CSI1 数据…")
 
@@ -250,9 +255,109 @@ class Viewer:
             self.dialog.destroy()
             self.dialog = None
 
+    def update_access_controls(self):
+        ready = self.serial is not None and not self.ota_deadline and not self.waiting_ack
+        for control in (self.wifi, self.ota_button):
+            control.configure(state="normal" if ready else "disabled")
+
+    def request_ota(self):
+        if self.serial is None or self.dialog is not None or self.ota_deadline or self.waiting_ack:
+            return
+        try:
+            if self.serial.write(OTA_QUERY) != len(OTA_QUERY):
+                raise OSError
+        except OSError:
+            self.stop()
+            self.message("查询失败，请检查 J3 串口连接。", AMBER)
+            return
+        self.ota_deadline = self.notice_until = time.monotonic() + OTA_TIMEOUT
+        self.update_access_controls()
+        self.message("正在通过 J3 查询网页升级信息…")
+
+    def finish_ota(self, now, reply=None):
+        if not self.ota_deadline:
+            return
+        expired = now >= self.ota_deadline
+        self.ota_deadline = 0
+        self.update_access_controls()
+        self.notice_until = now + 5
+        if expired:
+            self.message("升级信息查询超时，请检查 J3 收发接线及当前固件是否支持网页升级。", AMBER)
+        elif isinstance(reply, OtaInfo):
+            self.message("已收到网页升级信息，请先核对证书指纹。", MINT)
+            self.show_ota(reply)
+        else:
+            self.message("网页升级服务未就绪，请确认设备已连接 Wi-Fi 后重试。", AMBER)
+
+    def show_ota(self, info):
+        from tkinter import ttk
+
+        dialog = self.dialog = self.tk.Toplevel(self.root, padx=20, pady=16)
+        dialog.title("网页升级")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        dialog.protocol("WM_DELETE_WINDOW", self.dismiss_dialog)
+        dialog.bind("<Escape>", lambda _: self.dismiss_dialog())
+        ttk.Label(dialog, text="网页升级", font=(FONT, 14)).pack(anchor="w")
+        ttk.Label(dialog, text="仅在可信局域网内使用。将地址复制到浏览器，核对证书 SHA-256 指纹完全一致后再输入密钥。"
+                  ).pack(anchor="w", pady=(6, 12))
+        feedback = ttk.Label(dialog)
+        copied_key = False
+
+        def copy(entry, secret):
+            nonlocal copied_key
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(entry.get())
+            except self.tk.TclError:
+                feedback.configure(text="无法复制，请稍后重试。")
+                return
+            copied_key = secret
+            feedback.configure(text="已复制密钥，请在关闭窗口前粘贴。" if secret else "已复制。")
+
+        def cleanup(event):
+            if event.widget is dialog and copied_key:
+                try:
+                    if self.root.clipboard_get() == info.key:
+                        self.root.clipboard_clear()
+                except self.tk.TclError:
+                    pass
+
+        dialog.bind("<Destroy>", cleanup)
+
+        def add_field(label, value, secret=False):
+            ttk.Label(dialog, text=label).pack(anchor="w")
+            row = ttk.Frame(dialog)
+            row.pack(fill="x", pady=(3, 10))
+            entry = ttk.Entry(row, width=66, font="TkFixedFont", exportselection=False,
+                              show="*" if secret else "")
+            entry.insert(0, value)
+            entry.configure(state="readonly")
+            entry.pack(side="left", fill="x", expand=True)
+            if secret:
+                def toggle():
+                    masked = bool(entry.cget("show"))
+                    entry.configure(show="" if masked else "*")
+                    reveal.configure(text="隐藏" if masked else "显示")
+
+                reveal = ttk.Button(row, text="显示", width=6, command=toggle)
+                reveal.pack(side="left", padx=(6, 0))
+                entry.bind("<<Copy>>", lambda _: copy(entry, True) or "break")
+            ttk.Button(row, text="复制", width=6, command=lambda: copy(entry, secret)
+                       ).pack(side="left", padx=(6, 0))
+
+        add_field("升级地址", info.url)
+        add_field("证书指纹  /  SHA-256", info.fingerprint)
+        add_field("管理密钥", info.key, True)
+        ttk.Label(dialog, foreground="#ad352e",
+                  text="请勿截图、分享或上传密钥。复制前请关闭剪贴板历史和云同步。").pack(anchor="w")
+        feedback.pack(side="left", pady=(12, 0))
+        ttk.Button(dialog, text="关闭", command=self.dismiss_dialog).pack(side="right", pady=(12, 0))
+        dialog.grab_set()
+
     def configure_wifi(self):
         from tkinter import ttk
-        if self.serial is None:
+        if self.serial is None or self.ota_deadline or self.waiting_ack:
             return
         dialog = self.dialog = self.tk.Toplevel(self.root, padx=20, pady=16)
         dialog.title("配置 Wi-Fi")
@@ -288,6 +393,7 @@ class Viewer:
                 return
             self.notice_until = time.monotonic() + 4
             self.waiting_ack = True
+            self.update_access_controls()
             self.message("已发送配置，等待设备确认。", AMBER)
 
         ttk.Button(dialog, text="发送并重启设备", command=send).pack(side="right", pady=8)
@@ -301,8 +407,11 @@ class Viewer:
             if isinstance(item, Frame):
                 self.accept_frame(now, item)
                 self.device_status = None
+            elif isinstance(item, OtaInfo) or item == b"OTA1,OFFLINE":
+                self.finish_ota(now, item)
             elif item == b"WIFI1,OK":
                 self.waiting_ack = False
+                self.update_access_controls()
                 self.frames.clear()
                 self.reset_motion()
                 self.device_status = None
@@ -311,6 +420,7 @@ class Viewer:
                 self.message("配置成功，设备正在重启。", MINT)
             elif item == b"WIFI1,ERR":
                 self.waiting_ack = False
+                self.update_access_controls()
                 self.notice_until = now + 5
                 self.message("配置失败，请检查网络名称和密码后重试。", AMBER)
             elif item == b"STAT,ONLINE" and self.frames and now - self.frames[-1][0] < 2:
@@ -335,6 +445,8 @@ class Viewer:
                 self.accept_frame(self.origin + self.seq / 20, demo_frame(self.seq))
                 self.seq += 1
         elif self.serial is not None:
+            if self.ota_deadline and now >= self.ota_deadline:
+                self.finish_ota(now)
             try:
                 count = min(16384, self.serial.in_waiting)
                 if count:
@@ -354,6 +466,7 @@ class Viewer:
                 last = self.frames[-1][0] if self.frames else self.opened
                 if self.waiting_ack:
                     self.waiting_ack = False
+                    self.update_access_controls()
                     self.notice_until = now + 5
                     self.message("未收到配网确认，请检查 USB 转串口的 TX 是否连接到 J3 的 RX。", AMBER)
                 elif self.device_status and now - self.device_status[0] < 5:

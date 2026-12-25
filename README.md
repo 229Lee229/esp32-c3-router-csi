@@ -1,4 +1,4 @@
-# ESP32-C3 路由器 Wi-Fi CSI 实时波形与移动检测
+# ESP32-C3 路由器 Wi-Fi CSI、移动检测与网页升级
 
 用一块 ESP32-C3 和一台普通 2.4 GHz 路由器观察无线信道变化。C3 用 ESP-IDF 独立运行，通过 J3 把信道状态信息（CSI）送到电脑。Python 上位机在本地判断是否有明显移动，并显示最近 10 秒的变化曲线、幅度波形、52 个子载波的瀑布图，以及帧率、RSSI、信道和序号。无需 AT 指令、第二块 ESP 或云服务。
 
@@ -6,6 +6,16 @@
 2.4 GHz 路由器   ⇄   ESP32-C3   ⇄   J3 / USB 转串口   ⇄   Python
     网关应答          接收端测量        460800 8N1          配网与显示
 ```
+
+## 通过内置网页更新固件
+
+本分支 `feature/web-ota` 在 C3 上运行 HTTPS 服务。电脑和设备处于同一可信局域网时，可以用浏览器上传本工程的 `.bin`、Intel `.hex` 或 `.fw` 应用。所有网页资源都编译进固件，运行时无需安装网页服务器。
+
+1. **从单分区版本切换时，先按[迁移步骤](docs/OTA.md#第一课-准备工程)检查配置**，再通过 J3 完整烧录一次。此操作会更新引导程序和分区表。
+2. 用新版上位机配网，点击 **网页升级**，复制地址。对照 J3 读出的 SHA-256 指纹核实设备证书，再输入管理密钥。
+3. 从 `build/` 选择 `esp32c3_router_csi.fw` 或同名 BIN、HEX，核对版本后点击 **开始升级**。重启后，网页会核对运行分区、版本和镜像摘要。
+
+**[跟着实验学习 OTA](docs/OTA.md)** · 从首次烧录、制作第二版固件、上传验证，到代码阅读、错误文件测试和模拟回滚。网页只更新 ESP32-C3 应用，不能升级外接 MCU。
 
 ## 先看演示
 
@@ -44,7 +54,7 @@ python pc/csi_viewer.py --list-ports
 
 1. 写入会覆盖 C3 原固件，需要保留时请先备份。关闭串口监视器和波形窗口。
 2. 将 K2 左侧 IO8 拨到 OFF，右侧 IO9 拨到 ON，按一下 K1（EN）。J3 需要手动进入下载模式。
-3. 将 COM5 换成实际端口，运行 `idf.py -p COM5 flash` 或 VS Code 的 **ESP32-C3 CSI: Flash**。首次烧录请写入引导程序、分区表和应用三部分。
+3. 将 COM5 换成实际端口，运行 `idf.py -p COM5 flash` 或 VS Code 的 **ESP32-C3 CSI: Flash**。首次完整烧录包含引导程序、分区表、初始 OTA 数据和应用。
 4. 写入校验完成后，将 K2 两侧都拨回 OFF，再按一下 K1。
 5. 运行下列命令，或双击 Windows 下的 `viewer.cmd`，选择串口后连接。查看器和 IDF 监视器不能同时占用同一个端口。
 
@@ -100,12 +110,15 @@ python pc/csi_viewer.py --port COM5 --baud 460800
 PC  → C3    WIFI1,<base64(SSID)>,<base64(password)>
 C3  → PC    WIFI1,OK  /  WIFI1,ERR
 C3  → PC    STAT,NEED_WIFI  /  STAT,CONNECTING  /  STAT,ONLINE  /  STAT,NO_CSI
+C3  → PC    OTA1,URL,<https_url>
+PC  → C3    OTA1,INFO
+C3  → PC    OTA1,INFO,<https_url>,<key>,<cert_sha256>  /  OTA1,OFFLINE
 C3  → PC    CSI1,<seq>,<time_us>,<rssi>,<channel>,<first_word_invalid>,128,<base64>
 ```
 
 `WIFI1,OK` 表示保存完成，联网结果见后续状态。CSI 的 Base64 载荷解码后是 64 组有符号 8 位数据，每组依次为虚部和实部。HT20 的 LLTF 索引顺序为 0…31、−32…−1。查看器对 −26…−1、+1…+26 计算 `sqrt(im² + re²)`。首字无效时屏蔽前四字节，显示中的 +1 保持空缺，其余位置不移动。
 
-运行 `idf.py menuconfig`，在 **ESP32-C3 Router CSI** 中可调整 ping 间隔。也可切换到 STM32 UART1 诊断模式，仅统计接收字节数。默认 CSI 模式不初始化 UART1。
+管理密钥仅在 J3 主动查询后返回。请勿分享查询记录。运行 `idf.py menuconfig`，在 **ESP32-C3 Router CSI** 中可调整 ping 间隔。也可切换到 STM32 UART1 诊断模式，仅统计接收字节数。诊断模式没有网页服务，请只通过串口安装。默认 CSI 模式不初始化 UART1。
 
 ```powershell
 python -m unittest discover -s pc -v

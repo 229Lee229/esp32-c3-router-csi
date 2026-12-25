@@ -19,6 +19,7 @@
 #include "nvs_flash.h"
 #include "ping/ping_sock.h"
 #include "provision.h"
+#include "web_ota.h"
 
 #define LLTF_BYTES 128
 #define REPORT_US 2000000
@@ -171,6 +172,7 @@ void router_csi_run(void)
     ESP_ERROR_CHECK(nvs_flash_init());  // Never auto-erase an existing NVS partition.
     wifi_config_t config = {0};
     if (!provision_load(&config)) {
+        web_ota_check_boot(false);
         int64_t report = 0;
         for (;;) {
             provision_poll();
@@ -186,6 +188,9 @@ void router_csi_run(void)
     links = xQueueCreate(1, sizeof(link_t));
     ESP_ERROR_CHECK(samples && links ? ESP_OK : ESP_ERR_NO_MEM);
     start_wifi(&config);
+    // Local health check. Do not roll back solely because the AP is offline.
+    bool web_ready = web_ota_start() == ESP_OK;
+    web_ota_check_boot(web_ready);
 
     esp_ping_handle_t ping = NULL;
     int64_t retry_us = 0, report_us = 0, last_sample_us = 0;
@@ -193,6 +198,7 @@ void router_csi_run(void)
     bool online = false;
     for (;;) {
         provision_poll();
+        web_ota_poll();
         int64_t now = esp_timer_get_time();
         link_t link;
         if (xQueueReceive(links, &link, 0) == pdTRUE) {
@@ -209,6 +215,7 @@ void router_csi_run(void)
             portEXIT_CRITICAL(&filter_lock);
             xQueueReset(samples);
             online = link.online;
+            web_ota_set_online(online);
             gateway = link.gateway;
             if (online) {
                 enable_csi();
@@ -230,7 +237,7 @@ void router_csi_run(void)
             report_us = now + REPORT_US;
         }
         sample_t sample;
-        if (xQueueReceive(samples, &sample, pdMS_TO_TICKS(20)) == pdTRUE) {
+        if (xQueueReceive(samples, &sample, pdMS_TO_TICKS(20)) == pdTRUE && !web_ota_busy()) {
             last_sample_us = sample.time_us;
             send_sample(&sample);
         }

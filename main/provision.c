@@ -1,4 +1,5 @@
 #include "provision.h"
+#include "web_ota.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -126,7 +127,16 @@ void provision_poll(void)
         if (!used) {
             continue;  // Empty synchronization line.
         }
-        bool ok = !overflow && parse_and_save(line, used);
+        if (!overflow && used == sizeof("OTA1,INFO") - 1 && !memcmp(line, "OTA1,INFO", used)) {
+            web_ota_serial_info();
+            used = 0;
+            continue;
+        }
+        bool claimed = !overflow && web_ota_claim();
+        bool ok = claimed && parse_and_save(line, used);
+        if (claimed && !ok) {
+            web_ota_release();
+        }
         mbedtls_platform_zeroize(line, sizeof(line));
         used = 0;
         overflow = false;

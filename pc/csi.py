@@ -2,8 +2,10 @@
 
 import base64
 import binascii
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from ipaddress import IPv4Address
 import math
+import re
 import struct
 
 
@@ -11,7 +13,30 @@ SUBCARRIERS = (*range(-26, 0), *range(1, 27))
 N_BINS = len(SUBCARRIERS)
 MAX_LINE = 256
 CONTROL = (b"WIFI1,OK", b"WIFI1,ERR", b"STAT,NEED_WIFI", b"STAT,CONNECTING",
-           b"STAT,ONLINE", b"STAT,NO_CSI")
+           b"STAT,ONLINE", b"STAT,NO_CSI", b"OTA1,OFFLINE")
+OTA_QUERY = b"\nOTA1,INFO\n"
+
+
+@dataclass(frozen=True)
+class OtaInfo:
+    url: str
+    key: str = field(repr=False)
+    fingerprint: str
+
+
+def parse_ota_info(line: bytes) -> OtaInfo | None:
+    """Accept a bare HTTPS IPv4 origin only. Never add credentials to the URL."""
+    match = re.fullmatch(rb"OTA1,INFO,https://([0-9.]{7,15}),([0-9a-f]{32}),([0-9A-F]{64})", line)
+    if not match:
+        return None
+    address, key, fingerprint = (value.decode("ascii") for value in match.groups())
+    try:
+        ip = IPv4Address(address)
+    except ValueError:
+        return None
+    if ip.packed[0] in (0, 127) or ip.is_multicast or ip.is_reserved:
+        return None
+    return OtaInfo(f"https://{ip}", key, fingerprint)
 
 
 @dataclass(frozen=True)
@@ -79,9 +104,13 @@ class LineReader:
         self.tail = lines.pop()
         for line in lines:
             if not self.skipping:
-                line = line.rstrip(b"\r")
+                line = line.removesuffix(b"\r")
                 if line in CONTROL:
                     yield line
+                elif line.startswith(b"OTA1,"):
+                    info = parse_ota_info(line)
+                    if info is not None:
+                        yield info
                 else:
                     frame = parse_frame(line)
                     if frame is not None:
